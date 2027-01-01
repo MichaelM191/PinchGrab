@@ -8,8 +8,12 @@
 
 On start you pick which camera to use; the choice is remembered for next time.
 
+The preview (camera + hand drawing) is also sent to "OBS Virtual Camera", so you can pick that
+camera in Discord, Zoom etc. Needs OBS Studio installed, with OBS's own Virtual Camera stopped.
+
 Keys:  Ctrl+Alt+P (Mac: Ctrl+Option+P) = pause/resume (works from any app).
-With the preview window focused also:  q / Esc = quit,  p = pause/resume,  c = next camera.
+With the preview window focused also:  q / Esc = quit,  p = pause/resume,  c = next camera,
+v = Discord camera on/off.
 
 Runs on Windows and macOS. On macOS, allow Camera and Accessibility access when asked.
 """
@@ -30,6 +34,11 @@ import pyautogui
 from mediapipe.tasks import python as mp_tasks
 from pynput import keyboard
 from mediapipe.tasks.python import vision
+
+try:
+    import pyvirtualcam
+except ImportError:  # optional: everything else works without it
+    pyvirtualcam = None
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MAC = sys.platform == "darwin"
@@ -69,6 +78,9 @@ PAUSE_VK = 35 if IS_MAC else 0x50  # P
 HOTKEY_LABEL = "Ctrl+Option+P" if IS_MAC else "Ctrl+Alt+P"
 CTRL_KEYS = {keyboard.Key.ctrl, keyboard.Key.ctrl_l, keyboard.Key.ctrl_r}
 ALT_KEYS = {keyboard.Key.alt, keyboard.Key.alt_l, keyboard.Key.alt_r, keyboard.Key.alt_gr}
+
+# Size and frame rate of the picture sent to the virtual camera (Discord etc.).
+OUT_W, OUT_H, OUT_FPS = 640, 480, 30
 
 THUMB_TIP, INDEX_TIP, WRIST, INDEX_MCP, MIDDLE_MCP = 4, 8, 0, 5, 9
 # Aim with the average of the four knuckles: they barely move when you pinch, and
@@ -161,6 +173,31 @@ def open_camera(index):
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
     return cap
+
+
+def open_virtual_camera():
+    """Start sending to OBS Virtual Camera. Returns (camera or None, status text)."""
+    if pyvirtualcam is None:
+        return None, "Discord camera: not available in this build"
+    try:
+        cam = pyvirtualcam.Camera(OUT_W, OUT_H, OUT_FPS, backend="obs")
+    except Exception:
+        # OBS isn't installed, or OBS's own Virtual Camera (or another app) is using it.
+        return None, "Discord camera OFF - need OBS installed, its Virtual Camera stopped (v = retry)"
+    return cam, f"Discord: ON  ({cam.device})"
+
+
+def fit_frame(frame, w, h):
+    """Scale frame to fit w x h without stretching, with black bars where needed."""
+    fh, fw = frame.shape[:2]
+    if (fw, fh) == (w, h):
+        return frame
+    scale = min(w / fw, h / fh)
+    nw, nh = max(1, int(fw * scale)), max(1, int(fh * scale))
+    out = np.zeros((h, w, 3), np.uint8)
+    x, y = (w - nw) // 2, (h - nh) // 2
+    out[y:y + nh, x:x + nw] = cv2.resize(frame, (nw, nh))
+    return out
 
 
 def start_pause_hotkey(on_pause):
@@ -350,6 +387,7 @@ def main():
     paused = False
     black_frames = 0
     start = time.monotonic()
+    last_ts = -1
 
     def release():
         if pointer.reset() == "up":
@@ -359,7 +397,9 @@ def main():
     pause_requested = threading.Event()
     hotkeys = start_pause_hotkey(pause_requested.set)
 
-    win = f"PinchGrab  ({HOTKEY_LABEL} = pause, q = quit, c = camera)"
+    vcam, vcam_status = open_virtual_camera()
+
+    win = f"PinchGrab  ({HOTKEY_LABEL} = pause, q = quit, c = camera, v = Discord)"
     cv2.namedWindow(win, cv2.WINDOW_NORMAL)
     cv2.resizeWindow(win, 400, 300)
     cv2.setWindowProperty(win, cv2.WND_PROP_TOPMOST, 1)
@@ -375,7 +415,11 @@ def main():
                 black_frames = black_frames + 1 if frame.mean() < 3 else 0
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
                 image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-                hands = landmarker.detect_for_video(image, int((time.monotonic() - start) * 1000)).hand_landmarks
+                # The hand model needs every timestamp (in ms) to be bigger than the last one;
+                # two frames can arrive within the same millisecond, so nudge it forward.
+                ts = max(int((time.monotonic() - start) * 1000), last_ts + 1)
+                last_ts = ts
+                hands = landmarker.detect_for_video(image, ts).hand_landmarks
                 status = "PAUSED" if paused else "no hand"
                 if black_frames >= 5:
                     # Another app (e.g. a browser tab) holding the camera, or a privacy switch,
@@ -408,6 +452,17 @@ def main():
             cv2.putText(frame, status, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.9 if len(status) < 20 else 0.55,
                         (0, 0, 255) if pinching else (0, 255, 0), 2)
             cv2.putText(frame, names[cam_index], (10, h - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1)
+
+            # Discord etc. get the same picture as the preview.
+            if vcam is not None:
+                try:
+                    vcam.send(cv2.cvtColor(fit_frame(frame, OUT_W, OUT_H), cv2.COLOR_BGR2RGB))
+                except Exception:
+                    vcam.close()
+                    vcam, vcam_status = None, "Discord camera stopped - press v to retry"
+            # Drawn after sending, so only the preview window shows it.
+            cv2.putText(frame, vcam_status, (10, 55), cv2.FONT_HERSHEY_SIMPLEX, 0.45,
+                        (0, 255, 0) if vcam is not None else (0, 165, 255), 1)
             cv2.imshow(win, frame)
 
             key = cv2.waitKey(1) & 0xFF
@@ -426,11 +481,19 @@ def main():
                 black_frames = 0
                 settings["camera"] = names[cam_index]
                 save_settings(settings)
+            if key == ord("v"):
+                if vcam is not None:
+                    vcam.close()
+                    vcam, vcam_status = None, "Discord: OFF  (v = turn on)"
+                else:
+                    vcam, vcam_status = open_virtual_camera()
             if cv2.getWindowProperty(win, cv2.WND_PROP_VISIBLE) < 1:
                 break
     finally:
         hotkeys.stop()
         release()
+        if vcam is not None:
+            vcam.close()
         cap.release()
         cv2.destroyAllWindows()
         landmarker.close()

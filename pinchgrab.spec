@@ -9,6 +9,8 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 datas, binaries, hiddenimports = collect_all("mediapipe")
 datas += [("hand_landmarker.task", ".")]
 hiddenimports += collect_submodules("pynput")
+# pyvirtualcam picks its native OBS backend at runtime.
+hiddenimports += collect_submodules("pyvirtualcam")
 if sys.platform == "win32":
     hiddenimports += collect_submodules("pygrabber")
 

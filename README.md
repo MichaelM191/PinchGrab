@@ -6,7 +6,18 @@ Control your mouse with your hand through the webcam.
 - **Pinch** thumb and index finger: grab (hold the left mouse button). Move while pinched to drag.
 - **Open your fingers:** let go.
 - **Pause/resume:** Ctrl+Alt+P on Windows, Ctrl+Option+P on Mac (works from any app).
-- With the preview window focused: `q` quit, `p` pause, `c` switch camera.
+- With the preview window focused: `q` quit, `p` pause, `c` switch camera, `v` Discord camera on/off.
+
+## Show it on Discord
+
+The preview (your camera with the hand drawing) is also sent to **OBS Virtual Camera**.
+
+1. Install [OBS Studio](https://obsproject.com) once (you don't need to open it). If OBS is open,
+   make sure its own *Start Virtual Camera* is **stopped**.
+2. Start PinchGrab. The preview says `Discord: ON` in green.
+3. In Discord: *User Settings → Voice & Video → Camera* → pick **OBS Virtual Camera**.
+
+Only one app can send to OBS Virtual Camera at a time, so close other apps that use it (like TrackerCam) first.
 
 ## Download
 
